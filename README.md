@@ -1,6 +1,8 @@
-# ReadMeABook Custom
+# RMAB Custom Requester Tags
 
-A custom Docker build of [ReadMeABook](https://github.com/kikootwo/ReadMeABook) with configurable requester tags for Audiobookshelf. All other application functionality comes from upstream.
+A modified build of [ReadMeABook](https://github.com/kikootwo/ReadMeABook) that extends the existing requester tagging feature with configurable tag lengths and per-user aliases.
+
+The original requester tagging implementation is based on [PR #232](https://github.com/kikootwo/ReadMeABook/pull/232) by [NichCodes](https://github.com/NichCodes), as credited in the upstream documentation.
 
 ## Docker image
 
@@ -10,7 +12,7 @@ image: ghcr.io/johnhaxx/readmeabook-custom:stable-1
 
 Use the image in an existing ReadMeABook Compose configuration. Refer to the [upstream documentation](https://github.com/kikootwo/ReadMeABook) for installation and general configuration.
 
-The image is built for `linux/amd64`. Version-specific tags and corresponding source archives are available under [Releases](https://github.com/johnhaxx/readmeabook-custom/releases).
+The image is built for `linux/amd64`. Version-specific tags and corresponding source archives are available under [Releases](https://github.com/johnhaxx/rmab-custom-requester-tags/releases). The original GHCR image name is retained for compatibility with existing installations.
 
 ## Requester tags
 
@@ -37,7 +39,7 @@ Upstream eligibility rules and collision handling are preserved. Invalid configu
 
 ## Builds
 
-[GitHub Actions](https://github.com/johnhaxx/readmeabook-custom/actions/workflows/rebuild.yml) checks for stable upstream v1 releases twice daily. Each new build applies the local patch, runs the test suite, builds with the upstream unified Dockerfile and verifies container startup in isolation.
+[GitHub Actions](https://github.com/johnhaxx/rmab-custom-requester-tags/actions/workflows/rebuild.yml) checks for stable upstream v1 releases twice daily. Each new build applies the local patch, runs the test suite, builds with the upstream unified Dockerfile and verifies container startup in isolation.
 
 The `stable-1` tag advances only after a successful build and validation. Incompatible upstream changes require manual review.
 
