@@ -23,3 +23,7 @@ npm test
 ```
 
 The custom patch and build scripts are distributed under AGPL-3.0, consistent with upstream. See the included LICENSE and the exact upstream source in each successful build's release.
+
+### Per-user aliases
+
+Set `RMAB_REQUESTER_TAG_ALIASES` to a JSON object keyed by permanent RMAB user IDs, with lowercase alphanumeric tag suffixes (hyphens and underscores allowed after the first character). Example: `{"example-user-id":"haxx"}`. Aliases override the length limit, remain stable after username changes, and participate in upstream collision checks and eligibility. Invalid configuration refuses tagging. Keep real account IDs in local deployment configuration, not this public repository.

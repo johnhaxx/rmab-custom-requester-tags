@@ -41,3 +41,38 @@ describe('custom requester tag length', () => {
     expect(requesterTag('Alice')).toBe('');
   });
 });
+
+describe('custom per-user requester aliases', () => {
+  it('uses a permanent ID rather than username or role', () => {
+    vi.stubEnv('RMAB_REQUESTER_TAG_LENGTH', '4');
+    vi.stubEnv('RMAB_REQUESTER_TAG_ALIASES', '{"1":"haxx"}');
+    const map = buildRequesterTagMap([
+      u('1','JohnSmith'), u('2','JohnJones'), u('3','Alice'),
+    ]);
+    expect(map.tagByUser.get('1')).toBe('req:haxx');
+    expect(map.tagByUser.get('2')).toBe('req:john');
+    expect(map.tagByUser.get('3')).toBe('req:alic');
+    expect(map.warnings.shared).toEqual([]);
+    expect(buildRequesterTagMap([u('1','Renamed')]).tagByUser.get('1')).toBe('req:haxx');
+  });
+  it('refuses alias collisions with ordinary names', () => {
+    vi.stubEnv('RMAB_REQUESTER_TAG_LENGTH', '4');
+    vi.stubEnv('RMAB_REQUESTER_TAG_ALIASES', '{"1":"haxx"}');
+    const map = buildRequesterTagMap([u('1','JohnSmith'),u('2','HaxxOther')]);
+    expect(map.tagByUser.size).toBe(0);
+    expect(map.warnings.shared[0].tag).toBe('req:haxx');
+  });
+  it('retains eligibility and warns on deleted-user alias overlaps', () => {
+    vi.stubEnv('RMAB_REQUESTER_TAG_LENGTH', '4');
+    vi.stubEnv('RMAB_REQUESTER_TAG_ALIASES', '{"1":"haxx"}');
+    const deleted = {...u('1','JohnSmith'),deletedAt:new Date()};
+    const map = buildRequesterTagMap([deleted,u('2','HaxxOther')]);
+    expect(map.tagByUser.has('1')).toBe(false);
+    expect(map.tagByUser.get('2')).toBe('req:haxx');
+    expect(map.warnings.deletedOverlaps[0].tag).toBe('req:haxx');
+  });
+  it.each(['bad json','null','[]','{"1":"bad alias"}','{"1":4}'])('rejects invalid alias configuration (%s)', value => {
+    vi.stubEnv('RMAB_REQUESTER_TAG_ALIASES', value);
+    expect(requesterTag('Alice','1')).toBe('');
+  });
+});

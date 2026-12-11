@@ -42,7 +42,26 @@ try {
     process.env.RMAB_REQUESTER_TAG_LENGTH=length;
     assert.equal(requesterTag('Alice'),'');
   }
-  console.log('20 focused assertions passed against actual patched functions; imports isolated.');
+  process.env.RMAB_REQUESTER_TAG_LENGTH='4';
+  process.env.RMAB_REQUESTER_TAG_ALIASES='{"1":"haxx"}';
+  m=buildRequesterTagMap([u('1','JohnSmith'),u('2','JohnJones'),u('3','Alice')]);
+  assert.equal(m.tagByUser.get('1'),'req:haxx');
+  assert.equal(m.tagByUser.get('2'),'req:john');
+  assert.equal(m.tagByUser.get('3'),'req:alic');
+  assert.equal(m.warnings.shared.length,0);
+  assert.equal(buildRequesterTagMap([u('1','Renamed')]).tagByUser.get('1'),'req:haxx');
+  m=buildRequesterTagMap([u('1','JohnSmith'),u('2','HaxxOther')]);
+  assert.equal(m.tagByUser.size,0);
+  assert.equal(m.warnings.shared[0].tag,'req:haxx');
+  m=buildRequesterTagMap([u('1','JohnSmith',{deletedAt:new Date()}),u('2','HaxxOther')]);
+  assert.equal(m.tagByUser.has('1'),false);
+  assert.equal(m.warnings.deletedOverlaps[0].tag,'req:haxx');
+  for(const aliases of ['bad json','null','[]','{"1":"bad alias"}','{"1":4}']) {
+    process.env.RMAB_REQUESTER_TAG_ALIASES=aliases;
+    assert.equal(requesterTag('Alice','1'),'');
+  }
+  delete process.env.RMAB_REQUESTER_TAG_ALIASES;
+  console.log('34 focused assertions passed against actual patched functions; imports isolated.');
 } finally {
   fs.rmSync(tmp,{recursive:true,force:true});
 }
