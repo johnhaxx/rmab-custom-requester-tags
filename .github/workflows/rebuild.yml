@@ -56,12 +56,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/artifacts"
-          mkdir -p "$RUNNER_TEMP/upstream/custom-build"
-          cp -a patches scripts tests .github README.md LICENSE "$RUNNER_TEMP/upstream/custom-build/"
-          git -C "$RUNNER_TEMP/upstream" rev-parse HEAD > "$RUNNER_TEMP/upstream/custom-build/UPSTREAM_COMMIT"
-          git rev-parse HEAD > "$RUNNER_TEMP/upstream/custom-build/PATCH_COMMIT"
-          tar --exclude=.git -C "$RUNNER_TEMP/upstream" -czf "$RUNNER_TEMP/artifacts/corresponding-source.tar.gz" .
+          mkdir -p "$RUNNER_TEMP/artifacts" "$RUNNER_TEMP/source-tree"
+          tar --exclude=.git -C "$RUNNER_TEMP/upstream" -cf - . | tar -xf - -C "$RUNNER_TEMP/source-tree"
+          mkdir -p "$RUNNER_TEMP/source-tree/custom-build"
+          cp -a patches scripts tests .github README.md LICENSE "$RUNNER_TEMP/source-tree/custom-build/"
+          git -C "$RUNNER_TEMP/upstream" rev-parse HEAD > "$RUNNER_TEMP/source-tree/custom-build/UPSTREAM_COMMIT"
+          git rev-parse HEAD > "$RUNNER_TEMP/source-tree/custom-build/PATCH_COMMIT"
+          tar -C "$RUNNER_TEMP/source-tree" -czf "$RUNNER_TEMP/artifacts/corresponding-source.tar.gz" .
       - name: Install dependencies and generate Prisma client
         if: steps.plan.outputs.needed == 'true'
         working-directory: ${{ runner.temp }}/upstream
@@ -95,7 +96,7 @@ jobs:
           set -euo pipefail
           # Source archive was made before installing dependencies.
           mkdir -p "$RUNNER_TEMP/build-context"
-          tar -xzf "$RUNNER_TEMP/artifacts/corresponding-source.tar.gz" -C "$RUNNER_TEMP/build-context"
+          tar --exclude='./custom-build' --exclude='./custom-build/*' -xzf "$RUNNER_TEMP/artifacts/corresponding-source.tar.gz" -C "$RUNNER_TEMP/build-context"
           docker build --platform linux/amd64 -f "$RUNNER_TEMP/build-context/dockerfile.unified" \
             --build-arg "APP_VERSION=$VERSION" --build-arg "GIT_COMMIT=${REVISION:0:7}" \
             --build-arg "BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
