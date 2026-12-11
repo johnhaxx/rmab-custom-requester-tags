@@ -1,0 +1,172 @@
+name: Rebuild custom RMAB
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 8,20 * * *'
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: rmab-custom-stable
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      needed: ${{ steps.plan.outputs.needed }}
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      revision: ${{ steps.plan.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Select latest stable v1 release
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          upstream=https://github.com/kikootwo/ReadMeABook.git
+          tag=$(git ls-remote --refs --tags "$upstream" | awk '{print $2}' | sed 's#refs/tags/##' | grep -E '^v1\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          test -n "$tag"
+          bash scripts/prepare.sh "$tag" "$RUNNER_TEMP/upstream"
+          revision=$(git -C "$RUNNER_TEMP/upstream" rev-parse HEAD)
+          patch=$(git rev-parse --short=12 HEAD)
+          version="${tag#v}"
+          image_tag="$version-custom.${revision:0:12}-$patch"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "tag=$image_tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$image_tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body 2>/dev/null | grep -Fxq 'Stable promotion complete.'; then
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            echo "Already published $image_tag"
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        if: steps.plan.outputs.needed == 'true'
+        with:
+          node-version: '24'
+      - name: Archive exact corresponding source
+        if: steps.plan.outputs.needed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/artifacts"
+          mkdir -p "$RUNNER_TEMP/upstream/custom-build"
+          cp -a patches scripts tests .github README.md LICENSE "$RUNNER_TEMP/upstream/custom-build/"
+          git -C "$RUNNER_TEMP/upstream" rev-parse HEAD > "$RUNNER_TEMP/upstream/custom-build/UPSTREAM_COMMIT"
+          git rev-parse HEAD > "$RUNNER_TEMP/upstream/custom-build/PATCH_COMMIT"
+          tar --exclude=.git -C "$RUNNER_TEMP/upstream" -czf "$RUNNER_TEMP/artifacts/corresponding-source.tar.gz" .
+      - name: Install dependencies and generate Prisma client
+        if: steps.plan.outputs.needed == 'true'
+        working-directory: ${{ runner.temp }}/upstream
+        run: npm ci && npx prisma generate
+      - name: Run upstream and custom tests
+        if: steps.plan.outputs.needed == 'true'
+        working-directory: ${{ runner.temp }}/upstream
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset RMAB_REQUESTER_TAG_LENGTH
+          ffmpeg_image=$(awk 'tolower($1)=="from" && tolower($NF)=="ffmpeg" {print $2;exit}' dockerfile.unified)
+          test -n "$ffmpeg_image"
+          docker pull "$ffmpeg_image"
+          cid=$(docker create "$ffmpeg_image" /ffmpeg)
+          mkdir -p "$RUNNER_TEMP/static-ffmpeg"
+          docker cp "$cid:/ffmpeg" "$RUNNER_TEMP/static-ffmpeg/ffmpeg"
+          docker cp "$cid:/ffprobe" "$RUNNER_TEMP/static-ffmpeg/ffprobe"
+          docker rm "$cid"
+          export PATH="$RUNNER_TEMP/static-ffmpeg:$PATH"
+          npm test
+      - name: Build custom image with official Dockerfile
+        if: steps.plan.outputs.needed == 'true'
+        working-directory: ${{ runner.temp }}/upstream
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          REVISION: ${{ steps.plan.outputs.revision }}
+          IMAGE_TAG: ${{ steps.plan.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Source archive was made before installing dependencies.
+          mkdir -p "$RUNNER_TEMP/build-context"
+          tar -xzf "$RUNNER_TEMP/artifacts/corresponding-source.tar.gz" -C "$RUNNER_TEMP/build-context"
+          docker build --platform linux/amd64 -f "$RUNNER_TEMP/build-context/dockerfile.unified" \
+            --build-arg "APP_VERSION=$VERSION" --build-arg "GIT_COMMIT=${REVISION:0:7}" \
+            --build-arg "BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$IMAGE_TAG" \
+            --label "org.opencontainers.image.licenses=AGPL-3.0" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.url=https://github.com/$GITHUB_REPOSITORY/releases/tag/$IMAGE_TAG" \
+            -t rmab-custom:test "$RUNNER_TEMP/build-context"
+      - name: Isolated startup smoke test
+        if: steps.plan.outputs.needed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name rmab-smoke --network none -e RMAB_REQUESTER_TAG_LENGTH=4 rmab-custom:test
+          trap 'docker logs --tail 100 rmab-smoke || true; docker rm -fv rmab-smoke >/dev/null || true' EXIT
+          for attempt in $(seq 1 90); do
+            if docker exec rmab-smoke curl -fsS http://127.0.0.1:3030/api/health >/dev/null 2>&1; then
+              echo "Isolated RMAB startup passed"
+              exit 0
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' rmab-smoke)" != true ]; then exit 1; fi
+            sleep 5
+          done
+          exit 1
+      - name: Export tested image
+        if: steps.plan.outputs.needed == 'true'
+        run: docker save rmab-custom:test | gzip -1 > "$RUNNER_TEMP/artifacts/image.tar.gz"
+      - name: Transfer tested image and exact source
+        if: steps.plan.outputs.needed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rmab-tested-build
+          path: ${{ runner.temp }}/artifacts/
+          retention-days: 1
+          compression-level: 0
+  publish:
+    needs: build
+    if: needs.build.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rmab-tested-build
+          path: artifact
+      - name: Publish tested version and corresponding source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_TAG: ${{ needs.build.outputs.tag }}
+          UPSTREAM_REVISION: ${{ needs.build.outputs.revision }}
+          UPSTREAM_VERSION: ${{ needs.build.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          gzip -dc artifact/image.tar.gz | docker load
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          docker tag rmab-custom:test "$repo:$IMAGE_TAG"
+          docker push "$repo:$IMAGE_TAG"
+          # Corresponding source must be available before promoting the floating tag.
+          if ! gh release view "$IMAGE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$IMAGE_TAG" artifact/corresponding-source.tar.gz --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --title "RMAB $IMAGE_TAG" \
+              --notes "Upstream v$UPSTREAM_VERSION ($UPSTREAM_REVISION). Custom source, tests and isolated startup passed. Image: $repo:$IMAGE_TAG." --latest=false
+          fi
+          docker tag rmab-custom:test "$repo:stable-1"
+          docker push "$repo:stable-1"
+          gh release edit "$IMAGE_TAG" --repo "$GITHUB_REPOSITORY" --notes "$(printf 'Upstream v%s (%s). Custom source, tests and isolated startup passed. Image: %s:%s.\n\nStable promotion complete.' "$UPSTREAM_VERSION" "$UPSTREAM_REVISION" "$repo" "$IMAGE_TAG")"
+          echo "Published $repo:$IMAGE_TAG and stable-1" >> "$GITHUB_STEP_SUMMARY"

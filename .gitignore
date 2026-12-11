@@ -1,0 +1,7 @@
+upstream/
+build/
+*.tar
+*.tar.gz
+.env
+.env.*
+node_modules/
